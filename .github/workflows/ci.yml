@@ -1,0 +1,56 @@
+name: Repo CI — triage & checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Triage & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Commit triage summary
+        run: |
+          {
+            echo "### Commit triage — ${GITHUB_SHA:0:7}"
+            echo '```'
+            git show --stat --oneline "$GITHUB_SHA" | head -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Node checks (when package.json exists)
+        run: |
+          if [ ! -f package.json ]; then echo "no package.json — skipped"; exit 0; fi
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run lint --if-present
+          npm test --if-present
+
+      - name: PHP lint (when PHP sources exist)
+        run: |
+          mapfile -t files < <(find app public config routes src database -name '*.php' 2>/dev/null | head -400)
+          if [ ${#files[@]} -eq 0 ]; then echo "no PHP sources — skipped"; exit 0; fi
+          php -v
+          for f in "${files[@]}"; do php -l "$f"; done
+
+      - name: Python checks (when Python sources exist)
+        run: |
+          if ! compgen -G '*.py' >/dev/null && [ ! -f requirements.txt ]; then
+            echo "no python — skipped"; exit 0
+          fi
+          [ -f requirements.txt ] && python -m pip install --quiet -r requirements.txt || true
+          if compgen -G 'test*.py' >/dev/null; then
+            python -m pytest -q --continue-on-collection-errors || echo "pytest findings reported (non-gating)"
+          fi
